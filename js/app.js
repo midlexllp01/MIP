@@ -437,7 +437,14 @@
     const { escapeHtml } = Midlex.data;
     const internUrl = getInternPortalBaseUrl();
     main.innerHTML = `
-      <div class="portal-auth-wrap" style="max-width:520px;margin-top:28px;">
+      <div class="portal-auth-wrap admin-signin-layout">
+        <aside class="admin-signin-intro">
+          <div class="admin-signin-intro__eyebrow">MIDLEX · PEOPLE &amp; DEVELOPMENT</div>
+          <div class="admin-signin-intro__rule"></div>
+          <h2>Internship<br />Programme</h2>
+          <p>Assessment and reporting for Cohort Two, 2026.</p>
+          <div class="admin-signin-intro__foot">SUPERVISOR &amp; COORDINATOR ACCESS</div>
+        </aside>
         <div class="portal-auth-card">
           <div class="portal-auth-hero">
             <div class="portal-auth-hero__logo">
