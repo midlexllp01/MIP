@@ -41,8 +41,10 @@ Zero `npm install` or build step required:
 4. Paste the `/exec` Web App URL into **Google Sheets DB** inside the app and click **Test & Save Connection**.
 
 ## Enabling Google Sign-In
-1. In Firebase Console, enable **Authentication → Sign-in method → Google** and add `midlex-internship-program.midlex.xyz` to **Authorized domains**.
-2. The Google OAuth Web Client ID from `google-services.json` is configured in `js/google-auth-config.js`. Add `https://midlex-internship-program.midlex.xyz` as an authorized JavaScript origin for that OAuth client in Google Cloud Console.
+1. In Firebase Console, enable **Authentication → Sign-in method → Google** and add both `midlex-internship-program.midlex.xyz` and `admin.mip.midlex.xyz` to **Authorized domains**.
+2. The Google OAuth Web Client ID from `google-services.json` is configured in `js/google-auth-config.js`. Add both domains as authorized JavaScript origins for that OAuth client in Google Cloud Console.
 3. The Firebase Web API key and OAuth client ID are set in `google-apps-script/Code.gs`. Copy the updated file into Apps Script and deploy a new version of the Web App.
 
 The browser uses Google's official Sign in with Google button. Apps Script exchanges the Google credential with Firebase Authentication before opening an intern record. The API key and client ID are public configuration values; never add a Firebase service-account JSON key to this website or repository.
+
+Admin access also asks for the existing coordinator passcode after Google account verification. Admin self-registration is intentionally unavailable.

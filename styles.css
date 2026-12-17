@@ -3405,6 +3405,9 @@ table tbody tr:hover { background: #f6f8f4; }
 .account-card .portal-alert { margin-top: 12px; }
 .google-button-host { width: 100%; min-height: 40px; display: flex; justify-content: center; overflow: hidden; }
 .google-button-host iframe { max-width: 100%; }
+.admin-google-signin { margin-bottom: 16px; }
+.admin-google-signin__label { margin-bottom: 9px; color: #8a7040; font-size: 9px; font-weight: 700; letter-spacing: .12em; }
+.admin-google-signin__status { margin-top: 7px; color: #718077; font-size: 11px; line-height: 1.5; }
 
 @media (max-width: 820px) {
   .account-screen { max-width: 600px; grid-template-columns: 1fr; margin: 8px auto 36px; }

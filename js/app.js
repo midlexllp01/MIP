@@ -10,6 +10,7 @@
   const state = {
     adminSession: null, // { identity, signedInAt }
     adminAuthError: '',
+    adminGoogleIdentity: null,
     view: 'dashboard', // 'dashboard' | 'editor'
     editorLayout: 'split', // 'split' | 'edit' | 'preview'
     assessments: [],
@@ -371,6 +372,7 @@
     if (signOutBtn) {
       signOutBtn.addEventListener('click', () => {
         state.adminSession = null;
+        state.adminGoogleIdentity = null;
         state.view = 'dashboard';
         state.activeId = null;
         saveAdminSession(null);
@@ -463,15 +465,24 @@
                 ? `<div class="portal-alert portal-alert--error">${escapeHtml(state.adminAuthError)}</div>`
                 : ''
             }
+            <div class="admin-google-signin">
+              <div class="admin-google-signin__label">VERIFY YOUR GOOGLE ACCOUNT</div>
+              <div id="admin-google-button-host" class="google-button-host" aria-label="Sign in with Google"></div>
+              <p id="admin-google-status" class="admin-google-signin__status">${state.adminGoogleIdentity
+                ? `Google account verified: ${escapeHtml(state.adminGoogleIdentity.email)}. Enter your coordinator passcode below.`
+                : 'Continue with your Midlex Google account, then enter your coordinator passcode.'}</p>
+            </div>
             <form id="admin-login-form" class="portal-form">
               <div>
-                <label class="field-label">Supervisor / Coordinator Email or Name</label>
+                <label class="field-label">Google account</label>
                 <input
                   type="text"
                   id="admin-identity"
                   class="field-input"
                   required
-                  placeholder="e.g., midlexllp01@gmail.com"
+                  value="${escapeHtml(state.adminGoogleIdentity ? state.adminGoogleIdentity.email : '')}"
+                  placeholder="Sign in with Google first"
+                  readonly
                 />
               </div>
               <div>
@@ -500,10 +511,17 @@
       </div>
     `;
 
+    mountAdminGoogleButton(main);
+
     main.querySelector('#admin-login-form').addEventListener('submit', (e) => {
       e.preventDefault();
       const identity = main.querySelector('#admin-identity').value.trim();
       const passcode = main.querySelector('#admin-passcode').value;
+      if (!state.adminGoogleIdentity || identity.toLowerCase() !== state.adminGoogleIdentity.email.toLowerCase()) {
+        state.adminAuthError = 'Sign in with your Google account before entering the coordinator passcode.';
+        renderApp();
+        return;
+      }
       if (!verifyAdminPasscode(passcode)) {
         state.adminAuthError = 'Incorrect admin passcode. Please verify your Midlex coordinator passcode and try again.';
         renderApp();
@@ -521,6 +539,81 @@
       if (Midlex.sheets.isConfigured(state.sheetsConfig) && state.sheetsConfig.autoSync) {
         pullFromSheets(state.sheetsConfig).catch(() => {});
       }
+    });
+  }
+
+  let adminGoogleScriptPromise = null;
+
+  function mountAdminGoogleButton(main) {
+    const host = main.querySelector('#admin-google-button-host');
+    if (!host) return;
+    const clientId = String(global.MIDLEX_GOOGLE_CLIENT_ID || '').trim();
+    if (!clientId) {
+      host.textContent = 'Google sign-in is not configured.';
+      return;
+    }
+
+    const loadScript = () => {
+      if (global.google && global.google.accounts && global.google.accounts.id) return Promise.resolve();
+      if (adminGoogleScriptPromise) return adminGoogleScriptPromise;
+      adminGoogleScriptPromise = new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = 'https://accounts.google.com/gsi/client';
+        script.async = true;
+        script.defer = true;
+        script.onload = resolve;
+        script.onerror = () => reject(new Error('Google sign-in could not load. Please try again later.'));
+        document.head.appendChild(script);
+      });
+      return adminGoogleScriptPromise;
+    };
+
+    loadScript().then(() => {
+      if (!host.isConnected) return;
+      host.innerHTML = '';
+      global.google.accounts.id.initialize({
+        client_id: clientId,
+        auto_select: false,
+        callback: async (response) => {
+          const status = main.querySelector('#admin-google-status');
+          if (status) status.textContent = 'Verifying your Google account…';
+          try {
+            const apiKey = String(global.MIDLEX_FIREBASE_WEB_API_KEY || '').trim();
+            if (!apiKey) throw new Error('Firebase sign-in is not configured.');
+            const url = `https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=${encodeURIComponent(apiKey)}`;
+            const postBody = `id_token=${encodeURIComponent(response.credential)}&providerId=google.com`;
+            const res = await fetch(url, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ postBody, requestUri: `${window.location.origin}/`, returnSecureToken: true }),
+            });
+            const data = await res.json();
+            if (!res.ok || data.providerId !== 'google.com' || !data.email || data.emailVerified !== true) {
+              const backendMessage = data.error && data.error.message;
+              throw new Error(backendMessage === 'OPERATION_NOT_ALLOWED'
+                ? 'Google sign-in is not enabled in Firebase Authentication.'
+                : 'Google could not verify this account. Please try again.');
+            }
+            state.adminGoogleIdentity = { email: data.email, fullName: data.displayName || data.fullName || '' };
+            state.adminAuthError = '';
+            const identity = main.querySelector('#admin-identity');
+            if (identity) identity.value = data.email;
+            if (status) status.textContent = `Google account verified: ${data.email}. Enter your coordinator passcode below.`;
+            const passcode = main.querySelector('#admin-passcode');
+            if (passcode) passcode.focus();
+          } catch (err) {
+            state.adminGoogleIdentity = null;
+            if (status) status.textContent = err.message || 'Google sign-in failed.';
+          }
+        },
+      });
+      global.google.accounts.id.renderButton(host, {
+        type: 'standard', theme: 'outline', size: 'large', text: 'signin_with',
+        shape: 'rectangular', logo_alignment: 'left',
+        width: Math.min(420, Math.max(240, Math.floor(host.getBoundingClientRect().width))),
+      });
+    }).catch((err) => {
+      if (host.isConnected) host.textContent = err.message || 'Google sign-in could not load.';
     });
   }
 
