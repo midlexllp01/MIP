@@ -386,22 +386,11 @@
     };
   }
 
-  function getAdminPortalUrl() {
-    if (window.location.protocol === 'file:') {
-      return `${window.location.href.split('?')[0]}?portal=admin`;
-    }
-    if (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost') {
-      return `${window.location.origin}/admin`;
-    }
-    return 'https://admin.mip.midlex.xyz';
-  }
-
   function renderNav() {
     const nav = document.getElementById('top-nav');
     if (!nav) return;
     const { escapeHtml } = Midlex.data;
     const sess = portalState.session;
-    const adminUrl = getAdminPortalUrl();
 
     nav.innerHTML = `
       <div class="top-nav__inner">
@@ -436,9 +425,6 @@
                   <button type="button" class="landing-nav-button" id="nav-signin-btn">Sign in</button>
                 </nav>
                 <button type="button" class="btn btn--accent btn--sm" id="nav-register-cta">Create account</button>`}
-            <a href="${escapeHtml(adminUrl)}" class="btn btn--outline btn--sm" title="Supervisor & Coordinator Admin Portal">
-              Admin Sign In ↗
-            </a>
           `
           }
         </div>
@@ -495,7 +481,6 @@
 
   function renderAuthGate(main) {
     const { ASSESSMENT_CRITERIA, RATING_BANDS, escapeHtml } = Midlex.data;
-    const adminUrl = getAdminPortalUrl();
 
     if (portalState.authView) {
       main.innerHTML = `
@@ -541,7 +526,6 @@
                 <button type="submit" class="btn btn--primary account-submit" ${portalState.busy ? 'disabled' : ''}>${portalState.busy ? 'Creating account…' : 'Create intern account'}</button>
               </form>
             `}
-            <div class="account-card__admin">Supervisor or coordinator? <a href="${escapeHtml(adminUrl)}">Go to the admin portal →</a></div>
           </section>
         </section>
       `;
@@ -689,9 +673,6 @@
             <div style="font-size:12px;color:#5f7066;">
               Midlex Internship Programme • ${escapeHtml(portalState.branding.cohortLabel)} • ${escapeHtml(portalState.branding.tagline)}
             </div>
-          </div>
-          <div class="landing-footer__right">
-            <a href="${escapeHtml(adminUrl)}" class="btn btn--outline btn--sm">Supervisor &amp; Coordinator Admin Portal ↗</a>
           </div>
         </footer>
       </div>
