@@ -128,6 +128,10 @@
     return postAction(cfg, { action: 'internLogin', email, accessCode });
   }
 
+  async function internGoogleAuth(cfg, idToken, mode, internDetails) {
+    return postAction(cfg, { action: 'internGoogleAuth', idToken, mode, internDetails });
+  }
+
   async function internUpdateDetails(cfg, email, accessCode, internDetails) {
     return postAction(cfg, { action: 'internUpdateDetails', email, accessCode, internDetails });
   }
@@ -166,6 +170,7 @@
     deleteRecord,
     internRegister,
     internLogin,
+    internGoogleAuth,
     internUpdateDetails,
     scheduleAutoUpsert,
   };

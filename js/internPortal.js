@@ -8,6 +8,9 @@
     branding: null,
     sheetsConfig: null,
     authTab: 'login', // 'login' | 'register'
+    authView: false,
+    googleAccount: null,
+    registrationDraft: null,
     prefillEmail: '',
     prefillCode: '',
     session: null, // { email, accessCode, released, record, justRegistered }
@@ -15,6 +18,105 @@
     errorMsg: '',
     infoMsg: '',
   };
+
+  let googleIdentityPromise = null;
+
+  function loadGoogleIdentityServices() {
+    if (global.google && global.google.accounts && global.google.accounts.id) return Promise.resolve();
+    if (googleIdentityPromise) return googleIdentityPromise;
+    googleIdentityPromise = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'https://accounts.google.com/gsi/client';
+      script.async = true;
+      script.defer = true;
+      script.onload = () => resolve();
+      script.onerror = () => reject(new Error('Google sign-in could not load. Please try again later.'));
+      document.head.appendChild(script);
+    }).catch((err) => {
+      googleIdentityPromise = null;
+      throw err;
+    });
+    return googleIdentityPromise;
+  }
+
+  function mountGoogleButton(main) {
+    const host = main.querySelector('#google-button-host');
+    if (!host) return;
+    const clientId = String(global.MIDLEX_GOOGLE_CLIENT_ID || '').trim();
+    if (!clientId) {
+      host.textContent = 'Google sign-in is not configured.';
+      return;
+    }
+    loadGoogleIdentityServices().then(() => {
+      if (!host.isConnected) return;
+      host.innerHTML = '';
+      global.google.accounts.id.initialize({
+        client_id: clientId,
+        callback: (response) => handleGoogleCredential(response.credential),
+        auto_select: false,
+        cancel_on_tap_outside: true,
+      });
+      global.google.accounts.id.renderButton(host, {
+        type: 'standard',
+        theme: 'outline',
+        size: 'large',
+        text: portalState.authTab === 'register' ? 'signup_with' : 'signin_with',
+        shape: 'rectangular',
+        logo_alignment: 'left',
+        width: Math.min(420, Math.max(240, Math.floor(host.getBoundingClientRect().width))),
+      });
+    }).catch((err) => {
+      if (host.isConnected) host.textContent = err.message || 'Google sign-in could not load.';
+    });
+  }
+
+  function readGoogleProfileForPrefill(idToken) {
+    try {
+      const payload = idToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+      const decoded = JSON.parse(decodeURIComponent(Array.from(atob(payload), (char) =>
+        '%' + char.charCodeAt(0).toString(16).padStart(2, '0')
+      ).join('')));
+      return {
+        email: String(decoded.email || '').trim().toLowerCase(),
+        fullName: String(decoded.name || '').trim(),
+      };
+    } catch {
+      return { email: '', fullName: '' };
+    }
+  }
+
+  async function handleGoogleCredential(idToken) {
+    if (!idToken) {
+      portalState.errorMsg = 'Google did not return an account token. Please try again.';
+      renderPortal();
+      return;
+    }
+    const identity = Object.assign(readGoogleProfileForPrefill(idToken), { idToken });
+    portalState.errorMsg = '';
+    portalState.infoMsg = '';
+
+    if (portalState.authTab === 'register') {
+      portalState.googleAccount = identity;
+      portalState.infoMsg = 'Google account connected. Complete your placement details below to finish creating your intern profile.';
+      renderPortal();
+      const institution = document.getElementById('reg-institution');
+      if (institution) institution.focus();
+      return;
+    }
+
+    portalState.busy = true;
+    renderPortal();
+    try {
+      const sess = await performGooglePortalSignIn(identity);
+      portalState.session = sess;
+      saveSession(sess);
+    } catch (err) {
+      portalState.errorMsg = err.message || 'Could not sign in with Google.';
+    } finally {
+      portalState.busy = false;
+      renderPortal();
+    }
+  }
 
   function showToast(message) {
     const root = document.getElementById('toast-root');
@@ -192,6 +294,43 @@
     };
   }
 
+  async function performGooglePortalSignIn(identity) {
+    if (isCloudMode()) {
+      const res = await Midlex.sheets.internGoogleAuth(portalState.sheetsConfig, identity.idToken, 'login');
+      return {
+        email: identity.email,
+        accessCode: res.accessCode,
+        released: Boolean(res.released),
+        record: res.record,
+        authProvider: 'google',
+      };
+    }
+    const all = Midlex.storage.loadAssessments();
+    const record = all.find((candidate) => {
+      Midlex.data.ensurePortalFields(candidate);
+      return String(candidate.internDetails.email || '').trim().toLowerCase() === identity.email;
+    });
+    if (!record) throw new Error('No intern profile is linked to this Google email. Create an account first.');
+    return performInternLogin(identity.email, record.portal.accessCode);
+  }
+
+  async function performGooglePortalRegister(details, identity) {
+    const payload = Object.assign({}, details, { email: identity.email, fullName: details.fullName || identity.fullName });
+    if (!payload.fullName) throw new Error('Add your full name to complete the intern profile.');
+    if (isCloudMode()) {
+      const res = await Midlex.sheets.internGoogleAuth(portalState.sheetsConfig, identity.idToken, 'register', payload);
+      return {
+        email: identity.email,
+        accessCode: res.accessCode,
+        released: Boolean(res.released),
+        record: res.record,
+        justRegistered: true,
+        authProvider: 'google',
+      };
+    }
+    return performInternRegister(payload);
+  }
+
   async function performInternUpdateDetails(nextDetails) {
     const sess = portalState.session;
     if (!sess) throw new Error('Not signed in.');
@@ -289,12 +428,14 @@
             <button type="button" class="btn btn--outline btn--sm" id="portal-signout-btn">Sign Out</button>
           `
               : `
-            <nav class="landing-nav-links" aria-label="Landing sections">
-              <a href="#how-it-works">How It Works</a>
-              <a href="#framework">Assessment Rubric</a>
-              <a href="#portal-access">Intern Sign In</a>
-            </nav>
-            <button type="button" class="btn btn--accent btn--sm" id="nav-register-cta">New Intern Registration</button>
+            ${portalState.authView
+              ? `<button type="button" class="btn btn--outline btn--sm" id="nav-back-home">← Back to programme</button>`
+              : `<nav class="landing-nav-links" aria-label="Landing sections">
+                  <a href="#how-it-works">How It Works</a>
+                  <a href="#framework">Assessment Rubric</a>
+                  <button type="button" class="landing-nav-button" id="nav-signin-btn">Sign in</button>
+                </nav>
+                <button type="button" class="btn btn--accent btn--sm" id="nav-register-cta">Create account</button>`}
             <a href="${escapeHtml(adminUrl)}" class="btn btn--outline btn--sm" title="Supervisor & Coordinator Admin Portal">
               Admin Sign In ↗
             </a>
@@ -316,26 +457,102 @@
       });
     }
 
+    const signInBtn = nav.querySelector('#nav-signin-btn');
+    if (signInBtn) signInBtn.addEventListener('click', () => openAuth('login'));
+
+    const backHomeBtn = nav.querySelector('#nav-back-home');
+    if (backHomeBtn) backHomeBtn.addEventListener('click', closeAuth);
+
     const regCta = nav.querySelector('#nav-register-cta');
     if (regCta) {
-      regCta.addEventListener('click', () => {
-        portalState.authTab = 'register';
-        portalState.errorMsg = '';
-        renderPortal();
-        const card = document.getElementById('portal-access');
-        if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      });
+      regCta.addEventListener('click', () => openAuth('register'));
     }
+  }
+
+  function openAuth(tab) {
+    portalState.authView = true;
+    if (tab === 'login') portalState.googleAccount = null;
+    portalState.authTab = tab;
+    portalState.errorMsg = '';
+    portalState.infoMsg = '';
+    renderPortal();
+    const url = new URL(window.location.href);
+    url.searchParams.set('view', 'account');
+    url.searchParams.set('tab', tab);
+    window.history.replaceState({}, '', url);
+    const target = document.getElementById(tab === 'register' ? 'reg-name' : 'login-email');
+    if (target) target.focus();
+  }
+
+  function closeAuth() {
+    portalState.authView = false;
+    const url = new URL(window.location.href);
+    url.searchParams.delete('view');
+    url.searchParams.delete('tab');
+    window.history.replaceState({}, '', url);
+    renderPortal();
   }
 
   function renderAuthGate(main) {
     const { ASSESSMENT_CRITERIA, RATING_BANDS, escapeHtml } = Midlex.data;
-    const tab = portalState.authTab;
     const adminUrl = getAdminPortalUrl();
 
+    if (portalState.authView) {
+      main.innerHTML = `
+        <section class="account-screen">
+          <div class="account-screen__intro">
+            <div class="account-screen__kicker">MIDLEX INTERNSHIP PROGRAMME · COHORT TWO</div>
+            <h1>${portalState.authTab === 'register' ? 'Start your intern profile.' : 'Welcome back.'}</h1>
+            <p>${portalState.authTab === 'register'
+              ? 'Create your account and register your placement details. Your supervisor will add the assessment when it is ready.'
+              : 'Sign in to review your placement details, follow your assessment, and access your report card.'}</p>
+            <div class="account-screen__note">Your report card stays private until the Programme Coordinator releases it.</div>
+          </div>
+          <section class="account-card" aria-labelledby="account-card-title">
+            <button type="button" class="account-back" id="auth-back-btn">← Back to programme</button>
+            <h2 id="account-card-title">${portalState.authTab === 'register' ? 'Create your account' : 'Sign in'}</h2>
+            <p class="account-card__sub">Use your email and access code, or continue with Google.</p>
+            <div class="account-tabs" role="tablist" aria-label="Account access">
+              <button type="button" class="${portalState.authTab === 'login' ? 'active' : ''}" data-portal-tab="login">Sign in</button>
+              <button type="button" class="${portalState.authTab === 'register' ? 'active' : ''}" data-portal-tab="register">Create account</button>
+            </div>
+            ${portalState.errorMsg ? `<div class="portal-alert portal-alert--error">${escapeHtml(portalState.errorMsg)}</div>` : ''}
+            ${portalState.infoMsg ? `<div class="portal-alert portal-alert--ok">${escapeHtml(portalState.infoMsg)}</div>` : ''}
+            <div class="google-button-host" id="google-button-host" aria-label="${portalState.authTab === 'register' ? 'Sign up with Google' : 'Sign in with Google'}"></div>
+            <div class="account-divider"><span>or use email</span></div>
+            ${portalState.authTab === 'login' ? `
+              <form id="portal-login-form" class="portal-form account-form">
+                <div><label class="field-label" for="login-email">Email address</label><input type="email" id="login-email" class="field-input" required value="${escapeHtml(portalState.prefillEmail)}" placeholder="you@example.com" autocomplete="email" /></div>
+                <div><label class="field-label" for="login-code">Access code</label><input type="text" id="login-code" class="field-input" required value="${escapeHtml(portalState.prefillCode)}" placeholder="Your personal access code" autocomplete="one-time-code" /></div>
+                <button type="submit" class="btn btn--primary account-submit" ${portalState.busy ? 'disabled' : ''}>${portalState.busy ? 'Signing in…' : 'Sign in to your account'}</button>
+              </form>
+              ${!isCloudMode() ? `<div class="portal-demo-hint"><strong>Sample logins</strong><div class="portal-demo-hint__btns"><button type="button" class="btn btn--outline btn--sm" data-demo-fill="amara.okafor@midlex-intern.test|MLX-2026A">Amara Okafor</button><button type="button" class="btn btn--outline btn--sm" data-demo-fill="david.mensah@midlex-intern.test|MLX-2026D">David Mensah</button></div></div>` : ''}
+            ` : `
+              <form id="portal-register-form" class="portal-form account-form">
+                <div class="form-grid">
+                  <div class="form-field--full"><label class="field-label" for="reg-name">Full name</label><input type="text" id="reg-name" class="field-input" required value="${escapeHtml((portalState.registrationDraft && portalState.registrationDraft.fullName) || (portalState.googleAccount && portalState.googleAccount.fullName) || '')}" placeholder="Your full name" autocomplete="name" /></div>
+                  <div class="form-field--full"><label class="field-label" for="reg-email">Email address</label><input type="email" id="reg-email" class="field-input" required value="${escapeHtml((portalState.googleAccount && portalState.googleAccount.email) || (portalState.registrationDraft && portalState.registrationDraft.email) || '')}" placeholder="you@example.com" autocomplete="email" ${portalState.googleAccount ? 'readonly' : ''} /></div>
+                  <div><label class="field-label" for="reg-institution">Institution</label><input type="text" id="reg-institution" class="field-input" required value="${escapeHtml((portalState.registrationDraft && portalState.registrationDraft.institution) || '')}" placeholder="University or institution" /></div>
+                  <div><label class="field-label" for="reg-course">Course of study</label><input type="text" id="reg-course" class="field-input" required value="${escapeHtml((portalState.registrationDraft && portalState.registrationDraft.courseOfStudy) || '')}" placeholder="e.g. LL.B Law" /></div>
+                  <div><label class="field-label" for="reg-dept">Department / unit</label><input type="text" id="reg-dept" class="field-input" required value="${escapeHtml((portalState.registrationDraft && portalState.registrationDraft.department) || '')}" placeholder="Your Midlex unit" /></div>
+                  <div><label class="field-label" for="reg-period">Internship period</label><input type="text" id="reg-period" class="field-input" value="${escapeHtml((portalState.registrationDraft && portalState.registrationDraft.internshipPeriod) || 'January 2026 – June 2026')}" /></div>
+                  <div class="form-field--full"><label class="field-label" for="reg-supervisor">Supervisor name <span class="field-optional">Optional</span></label><input type="text" id="reg-supervisor" class="field-input" value="${escapeHtml((portalState.registrationDraft && portalState.registrationDraft.supervisorName) || '')}" placeholder="Supervisor's name" /></div>
+                </div>
+                <button type="submit" class="btn btn--primary account-submit" ${portalState.busy ? 'disabled' : ''}>${portalState.busy ? 'Creating account…' : 'Create intern account'}</button>
+              </form>
+            `}
+            <div class="account-card__admin">Supervisor or coordinator? <a href="${escapeHtml(adminUrl)}">Go to the admin portal →</a></div>
+          </section>
+        </section>
+      `;
+
+      const backButton = main.querySelector('#auth-back-btn');
+      if (backButton) backButton.addEventListener('click', closeAuth);
+      mountGoogleButton(main);
+    } else {
     main.innerHTML = `
       <div class="landing-page" id="top">
-        <!-- EXECUTIVE HERO WITH EMBEDDED INTERN SIGN-IN / REGISTRATION -->
+        <!-- PROGRAMME LANDING PAGE -->
         <section class="landing-hero">
           <div class="landing-hero__copy">
             <div class="landing-pill">
@@ -376,137 +593,7 @@
             </div>
           </div>
 
-          <div class="landing-hero__auth" id="portal-access">
-            <div class="portal-auth-card">
-              <div class="portal-auth-minihead">
-                <div class="portal-auth-minihead__title">Individual Intern Portal</div>
-                <div class="portal-auth-minihead__sub">
-                  ${isCloudMode() ? 'Live Google Sheets Database Connected' : 'Cohort Two (2026) Intern Access'}
-                </div>
-              </div>
-
-              <div class="portal-tabs" role="tablist">
-                <button type="button" class="${tab === 'login' ? 'active' : ''}" data-portal-tab="login">
-                  Intern Sign In
-                </button>
-                <button type="button" class="${tab === 'register' ? 'active' : ''}" data-portal-tab="register">
-                  New Intern (Section A)
-                </button>
-              </div>
-
-              <div class="portal-auth-body">
-                ${
-                  portalState.errorMsg
-                    ? `<div class="portal-alert portal-alert--error">${escapeHtml(portalState.errorMsg)}</div>`
-                    : ''
-                }
-                ${
-                  portalState.infoMsg
-                    ? `<div class="portal-alert portal-alert--ok">${escapeHtml(portalState.infoMsg)}</div>`
-                    : ''
-                }
-
-                ${
-                  tab === 'login'
-                    ? `
-                  <form id="portal-login-form" class="portal-form">
-                    <div>
-                      <label class="field-label">Registered Email Address</label>
-                      <input
-                        type="email"
-                        id="login-email"
-                        class="field-input"
-                        required
-                        value="${escapeHtml(portalState.prefillEmail)}"
-                        placeholder="e.g., amara.okafor@midlex-intern.test"
-                      />
-                    </div>
-                    <div>
-                      <label class="field-label">Personal Access Code</label>
-                      <input
-                        type="text"
-                        id="login-code"
-                        class="field-input"
-                        required
-                        value="${escapeHtml(portalState.prefillCode)}"
-                        placeholder="e.g., MLX-2026A"
-                        style="text-transform:uppercase;letter-spacing:0.08em;font-weight:700;"
-                      />
-                    </div>
-                    <button type="submit" class="btn btn--primary" style="width:100%;padding:11px 16px;" ${
-                      portalState.busy ? 'disabled' : ''
-                    }>
-                      ${portalState.busy ? 'Verifying...' : 'Sign In to My Report Card'}
-                    </button>
-                  </form>
-
-                  ${
-                    !isCloudMode()
-                      ? `
-                    <div class="portal-demo-hint">
-                      <div><strong>Try Sample Cohort Two Logins:</strong></div>
-                      <div class="portal-demo-hint__btns">
-                        <button type="button" class="btn btn--outline btn--sm" data-demo-fill="amara.okafor@midlex-intern.test|MLX-2026A">
-                          Amara Okafor (Endorsed)
-                        </button>
-                        <button type="button" class="btn btn--outline btn--sm" data-demo-fill="david.mensah@midlex-intern.test|MLX-2026D">
-                          David Mensah (Pending)
-                        </button>
-                      </div>
-                    </div>
-                  `
-                      : ''
-                  }
-                `
-                    : `
-                  <form id="portal-register-form" class="portal-form">
-                    <div class="form-grid">
-                      <div class="form-field--full">
-                        <label class="field-label">Full Name <span style="color:#dc2626;">*</span></label>
-                        <input type="text" id="reg-name" class="field-input" required placeholder="e.g., Chisom Nwachukwu" />
-                      </div>
-                      <div class="form-field--full">
-                        <label class="field-label">Email Address <span style="color:#dc2626;">*</span></label>
-                        <input type="email" id="reg-email" class="field-input" required placeholder="e.g., chisom@university.edu" />
-                      </div>
-                      <div>
-                        <label class="field-label">Institution <span style="color:#dc2626;">*</span></label>
-                        <input type="text" id="reg-institution" class="field-input" required placeholder="e.g., University of Lagos" />
-                      </div>
-                      <div>
-                        <label class="field-label">Course of Study <span style="color:#dc2626;">*</span></label>
-                        <input type="text" id="reg-course" class="field-input" required placeholder="e.g., LL.B Law" />
-                      </div>
-                      <div>
-                        <label class="field-label">Department / Unit <span style="color:#dc2626;">*</span></label>
-                        <input type="text" id="reg-dept" class="field-input" required placeholder="e.g., Litigation & Mediation Unit" />
-                      </div>
-                      <div>
-                        <label class="field-label">Internship Period</label>
-                        <input type="text" id="reg-period" class="field-input" value="January 2026 – June 2026" />
-                      </div>
-                      <div class="form-field--full">
-                        <label class="field-label">Name of Supervisor</label>
-                        <input type="text" id="reg-supervisor" class="field-input" placeholder="e.g., Barr. Tunde Adeyemi" />
-                      </div>
-                    </div>
-
-                    <button type="submit" class="btn btn--accent" style="width:100%;padding:11px 16px;" ${
-                      portalState.busy ? 'disabled' : ''
-                    }>
-                      ${portalState.busy ? 'Creating Profile...' : 'Submit Onboarding & Get Access Code'}
-                    </button>
-                  </form>
-                `
-                }
-
-                <div class="portal-admin-switch">
-                  Supervising an intern or coordinating Cohort Two?
-                  <a href="${escapeHtml(adminUrl)}">Sign in at admin.mip.midlex.xyz →</a>
-                </div>
-              </div>
-            </div>
-          </div>
+          <div class="landing-hero__auth" id="portal-access" aria-hidden="true"></div>
         </section>
 
         <!-- HOW IT WORKS SECTION -->
@@ -609,35 +696,17 @@
         </footer>
       </div>
     `;
+    }
 
     const heroSignIn = main.querySelector('#hero-signin-btn');
-    if (heroSignIn) {
-      heroSignIn.addEventListener('click', () => {
-        portalState.authTab = 'login';
-        portalState.errorMsg = '';
-        renderPortal();
-        const el = document.getElementById('login-email');
-        if (el) el.focus();
-      });
-    }
+    if (heroSignIn) heroSignIn.addEventListener('click', () => openAuth('login'));
 
     const heroReg = main.querySelector('#hero-register-btn');
-    if (heroReg) {
-      heroReg.addEventListener('click', () => {
-        portalState.authTab = 'register';
-        portalState.errorMsg = '';
-        renderPortal();
-        const el = document.getElementById('reg-name');
-        if (el) el.focus();
-      });
-    }
+    if (heroReg) heroReg.addEventListener('click', () => openAuth('register'));
 
     main.querySelectorAll('[data-portal-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        portalState.authTab = btn.getAttribute('data-portal-tab');
-        portalState.errorMsg = '';
-        portalState.infoMsg = '';
-        renderPortal();
+        openAuth(btn.getAttribute('data-portal-tab'));
       });
     });
 
@@ -688,12 +757,17 @@
           internshipPeriod: main.querySelector('#reg-period').value,
           supervisorName: main.querySelector('#reg-supervisor').value,
         };
+        portalState.registrationDraft = payload;
         portalState.busy = true;
         portalState.errorMsg = '';
         renderPortal();
         try {
-          const sess = await performInternRegister(payload);
+          const sess = portalState.googleAccount
+            ? await performGooglePortalRegister(payload, portalState.googleAccount)
+            : await performInternRegister(payload);
           portalState.session = sess;
+          portalState.googleAccount = null;
+          portalState.registrationDraft = null;
           saveSession(sess);
           showToast(`Welcome ${payload.fullName}! Your Access Code is ${sess.accessCode}.`);
         } catch (err) {
@@ -1084,6 +1158,7 @@
     const paramEmail = params.get('email') || '';
     const paramCode = params.get('code') || '';
     const paramTab = params.get('tab') || '';
+    portalState.authView = params.get('view') === 'account';
 
     if (paramTab === 'register') {
       portalState.authTab = 'register';

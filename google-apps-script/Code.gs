@@ -24,6 +24,8 @@ var CONFIG = {
   MASTER_SHEET_NAME: 'Cohort_Database',
   CREATE_INDIVIDUAL_SHEETS: true,
   API_SECRET: '', // Optional: set a shared passphrase (must match web app setting)
+  FIREBASE_WEB_API_KEY: 'AIzaSyDEhyWrc0PkqUIpav1piyZz-f7gBV8YZr0', // Public key from the Firebase project config
+  GOOGLE_OAUTH_CLIENT_ID: '162806540060-tc3447le80frsmg7eqk9548htnvllori.apps.googleusercontent.com', // Web OAuth client (client_type: 3)
   ORGANIZATION: 'MIDLEX',
   COHORT_LABEL: 'COHORT TWO (2026)',
   TAGLINE: 'Learn. Grow. Impact.',
@@ -180,13 +182,17 @@ function doPost(e) {
         ? payload.createIndividualTabs
         : CONFIG.CREATE_INDIVIDUAL_SHEETS;
 
-    // Public Individual Intern Portal actions (authenticated by email + personal access code)
+    // Public intern actions use either the personal access code or a verified Google identity.
     if (action === 'internRegister') {
       return jsonResponse_(handleInternRegister_(ss, payload.internDetails, makeIndividual));
     }
 
     if (action === 'internLogin') {
       return jsonResponse_(handleInternLogin_(ss, payload.email, payload.accessCode));
+    }
+
+    if (action === 'internGoogleAuth') {
+      return jsonResponse_(handleInternGoogleAuth_(ss, payload.idToken, payload.mode, payload.internDetails, makeIndividual));
     }
 
     if (action === 'internUpdateDetails') {
@@ -939,6 +945,80 @@ function handleInternLogin_(ss, emailInput, codeInput) {
     }
   }
   return { ok: false, error: 'No intern profile matched that email and access code.' };
+}
+
+function handleInternGoogleAuth_(ss, idToken, mode, details, makeIndividual) {
+  var identity = exchangeGoogleCredential_(idToken);
+  var email = String(identity.email || '').trim().toLowerCase();
+  if (!email || !identity.emailVerified) {
+    return { ok: false, error: 'Use a Google account with a verified email address.' };
+  }
+
+  if (mode === 'register') {
+    var d = Object.assign({}, details || {}, {
+      email: email,
+      fullName: String((details && details.fullName) || identity.displayName || '').trim(),
+    });
+    var created = handleInternRegister_(ss, d, makeIndividual);
+    if (!created.ok) return created;
+    created.email = email;
+    created.authProvider = 'google';
+    return created;
+  }
+
+  var records = readAllRecords_(ss);
+  for (var i = 0; i < records.length; i++) {
+    var rec = records[i];
+    var recEmail = String((rec.internDetails && rec.internDetails.email) || '').trim().toLowerCase();
+    if (recEmail === email) {
+      var safe = sanitizeRecordForIntern_(rec);
+      return {
+        ok: true,
+        email: email,
+        accessCode: String((rec.portal && rec.portal.accessCode) || ''),
+        authProvider: 'google',
+        released: safe.released,
+        record: safe.record,
+      };
+    }
+  }
+  return { ok: false, error: 'No intern profile is linked to this Google email. Create an intern account first.' };
+}
+
+function exchangeGoogleCredential_(googleIdToken) {
+  if (!CONFIG.FIREBASE_WEB_API_KEY || !CONFIG.GOOGLE_OAUTH_CLIENT_ID) {
+    throw new Error('Google sign-in is not configured in the Apps Script settings.');
+  }
+  if (!googleIdToken) throw new Error('Google sign-in did not return an identity token. Please try again.');
+
+  var url = 'https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=' + encodeURIComponent(CONFIG.FIREBASE_WEB_API_KEY);
+  var postBody = 'id_token=' + encodeURIComponent(String(googleIdToken)) + '&providerId=google.com';
+  var response = UrlFetchApp.fetch(url, {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify({
+      postBody: postBody,
+      requestUri: 'https://midlex-internship-program.midlex.xyz/',
+      returnSecureToken: true,
+      returnIdpCredential: true,
+    }),
+    muteHttpExceptions: true,
+  });
+  var data = JSON.parse(response.getContentText() || '{}');
+  if (response.getResponseCode() < 200 || response.getResponseCode() >= 300) {
+    var firebaseError = data.error && data.error.message ? data.error.message : '';
+    throw new Error(firebaseError.indexOf('OPERATION_NOT_ALLOWED') >= 0
+      ? 'Google sign-in is not enabled in Firebase Authentication.'
+      : 'Google sign-in could not be verified. Please try again.');
+  }
+  if (data.providerId !== 'google.com' || !data.email || data.emailVerified !== true || !data.idToken) {
+    throw new Error('Firebase could not verify this Google account. Use a Google account with a verified email.');
+  }
+  return {
+    email: String(data.email || ''),
+    displayName: String(data.displayName || data.fullName || ''),
+    emailVerified: data.emailVerified === true,
+  };
 }
 
 function handleInternUpdateDetails_(ss, emailInput, codeInput, details, makeIndividual) {
